@@ -12,6 +12,8 @@ from typing import Optional
 
 import pandas as pd
 
+from phases import read_phases
+
 MB = 1024  # os arquivos brutos estao em kB
 
 
@@ -189,3 +191,109 @@ def response_time(folder) -> Optional[pd.DataFrame]:
         return None
     values = df.drop(columns="date_time").replace(",", ".", regex=True).apply(pd.to_numeric, errors="coerce")
     return _by_time(values, df["date_time"])
+
+
+# ---- coletor, eventos e resumos por fase ----------------------------------------------------------
+def monitoring_cost(folder) -> dict:
+    """
+    {parte do coletor: DataFrame} com a CPU (% de um nucleo) de cada intervalo: das threads da parte,
+    dos comandos que ela executa e o total; e quantos comandos ela executou no intervalo.
+    """
+    df = read(folder, "monitoring_cost.csv")
+    if df is None:
+        return {}
+    result = {}
+    for part, rows in df.groupby("part", sort=False):
+        rows = rows.sort_values("uptime_s")
+        d = rows[["uptime_s", "threads_cpu_s", "commands_cpu_s", "commands"]].diff().iloc[1:]
+        seconds = d["uptime_s"].where(d["uptime_s"] > 0)
+        out = pd.DataFrame({
+            "cpu": (d["threads_cpu_s"] + d["commands_cpu_s"]).clip(lower=0) / seconds * 100,
+            "threads_cpu": d["threads_cpu_s"].clip(lower=0) / seconds * 100,
+            "commands_cpu": d["commands_cpu_s"].clip(lower=0) / seconds * 100,
+            "commands": d["commands"].clip(lower=0),
+        })
+        if not out.dropna().empty:
+            result[part] = _by_time(out, rows["date_time"].iloc[1:])
+    return result
+
+
+def collector(folder) -> Optional[pd.DataFrame]:
+    """Processo coletor inteiro: CPU (% de um nucleo) no intervalo, RSS e VSZ (MB) e threads."""
+    df = read(folder, "collector.csv")
+    if df is None or len(df) < 2:
+        return None
+    d = df[["uptime_s", "self_cpu_s", "commands_cpu_s"]].diff().iloc[1:]
+    seconds = d["uptime_s"].where(d["uptime_s"] > 0)
+    out = pd.DataFrame({
+        "cpu": (d["self_cpu_s"] + d["commands_cpu_s"]).clip(lower=0) / seconds * 100,
+        "self_cpu": d["self_cpu_s"].clip(lower=0) / seconds * 100,
+        "commands_cpu": d["commands_cpu_s"].clip(lower=0) / seconds * 100,
+        "rss": df["rss_kb"].iloc[1:] / MB, "vsz": df["vsz_kb"].iloc[1:] / MB, "threads": df["threads"].iloc[1:],
+    })
+    return _by_time(out, df["date_time"].iloc[1:])
+
+
+def _sample_clock(folder) -> Optional[pd.Series]:
+    """Horarios das amostras da maquina (cpu.csv): o eixo das series de eventos acumulados."""
+    df = read(folder, "cpu.csv")
+    return None if df is None else df["date_time"]
+
+
+def _cumulative(events: pd.DataFrame, key: str, clock: pd.Series) -> pd.DataFrame:
+    """Quantos eventos de cada `key` aconteceram ate' cada horario de `clock` (uma coluna por valor)."""
+    out = {}
+    for value, rows in events.groupby(key):
+        times = rows["date_time"].sort_values().to_numpy()
+        out[str(value)] = times.searchsorted(clock.to_numpy(), side="right")
+    return _by_time(pd.DataFrame(out, index=range(len(clock))), clock)
+
+
+def kernel_events(folder) -> Optional[pd.DataFrame]:
+    """Mensagens do kernel (killed, oom) acumuladas ate' cada amostra. Vazio = nenhum evento."""
+    path, clock = Path(folder) / "kernel.csv", _sample_clock(folder)
+    if not path.exists() or clock is None:
+        return None
+    rows = []
+    for line in path.read_text().splitlines()[1:]:  # o texto do kernel pode conter ";"
+        kind, _, rest = line.partition(";")
+        date_time = rest.rsplit(";", 1)[-1]
+        rows.append({"kind": kind, "date_time": pd.to_datetime(date_time, errors="coerce")})
+    events = pd.DataFrame(rows, columns=["kind", "date_time"]).dropna()
+    return None if events.empty else _cumulative(events, "kind", clock)
+
+
+def errors(folder) -> Optional[pd.DataFrame]:
+    """Falhas de containers (start, kill, force-remove, lifecycle...) acumuladas ate' cada amostra."""
+    df, clock = read(folder, "errors.csv"), _sample_clock(folder)
+    if df is None or clock is None:
+        return None
+    return _cumulative(df.assign(key=df["event"] + " " + df["container"].astype(str)), "key", clock)
+
+
+def containers_per_stress(folder) -> Optional[pd.DataFrame]:
+    """Containers criados e removidos por imagem em cada periodo de stress (linhas = periodos)."""
+    path = Path(folder) / "qtd_containers.csv"
+    if not path.exists() or path.stat().st_size == 0:
+        return None
+    df = pd.read_csv(path, sep=";", parse_dates=["date"])
+    # cada linha e' gravada quando a thread termina: pertence ao ultimo stress iniciado antes dela
+    starts = sorted(phase["start"] for phase in read_phases(folder) if phase["name"] == "stress")
+    if starts:
+        df["period"] = pd.Series(starts).searchsorted(df["date"], side="right")
+    else:
+        df["period"] = 1
+    return df.pivot_table(index="period", columns="thread", values="qtd_containers", aggfunc="sum")
+
+
+def rejuvenation(folder) -> Optional[pd.DataFrame]:
+    """Duracao (s) e o que foi removido em cada aplicacao do rejuvenescimento."""
+    df = read(folder, "rejuvenation.csv")
+    if df is None:
+        return None
+    details = df["details"].fillna("").map(
+        lambda text: dict(item.split("=", 1) for item in str(text).split(",") if "=" in item))
+    out = pd.concat([df[["method", "duration_s"]], pd.DataFrame(list(details)).apply(pd.to_numeric, errors="coerce")],
+                    axis=1)
+    out.index = pd.RangeIndex(1, len(out) + 1, name="application")
+    return out

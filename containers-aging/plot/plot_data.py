@@ -13,9 +13,14 @@ import metrics
 from fragmentation import plot_fragmentation
 from jmeter import plot_jmeter
 from phases import highlight_intervals
-from plot_utils import plot
+from plot_utils import plot, plot_bars
 
 DEFAULT_LOGS_DIR = "./logs/"
+
+COST_YLABEL = {"cpu": "CPU usage (percentage of one core)", "threads_cpu": "Threads CPU (percentage of one core)",
+               "commands_cpu": "Commands CPU (percentage of one core)", "commands": "Runtime/system commands finished per interval"}
+COLLECTOR_YLABEL = {**COST_YLABEL, "self_cpu": "Collector CPU (percentage of one core)",
+                    "rss": "Physical memory usage(MB)", "vsz": "Virtual memory usage (MB)", "threads": "Threads"}
 
 # (titulo, funcao de metrics.py, rotulo do eixo y, destaca as fases do runs.csv)
 PLOTS = [
@@ -35,10 +40,13 @@ PLOTS = [
                                                         "kwh_total": "Cumulative energy (kWh)",
                                                         "state": "Plug state (1=ON, 0=OFF)"}, True),
     ("Server response time", metrics.response_time, "Response time(s)", False),
+    ("Collector", metrics.collector, COLLECTOR_YLABEL, True),
+    ("Kernel events", metrics.kernel_events, "{col} messages (cumulative)", True),
+    ("Container errors", metrics.errors, "{col} (cumulative)", True),
 ]
 PROCESS_YLABEL = {
     "cpu": "CPU usage (percentage of one core)", "mem": "Memory usage (percentage)",
-    "rss": "Physical memory usage(MB)", "vsz": "Virtual memory usage (MB)", "swap": "Swap used(MB)",
+    "rss": "Physical memory usage(MB)", "vsz": "Virtual memory reserved (MB, not RAM used)", "swap": "Swap used(MB)",
     "threads": "Threads (all instances)", "processes": "Running instances",
 }
 
@@ -62,6 +70,12 @@ def plot_scenario(folder: Path) -> None:
         plotted += plot(df, folder, f"Process - {name}", PROCESS_YLABEL)
     for name, df in metrics.lifecycle(folder).items():
         plotted += plot(df, folder, f"Container Metrics - {name.capitalize()}", "Time taken (seconds)")
+    for part, df in metrics.monitoring_cost(folder).items():
+        plotted += plot(df, folder, f"Monitoring cost - {part}", COST_YLABEL, phases)
+    plotted += plot_bars(metrics.containers_per_stress(folder), folder, "Stressload - containers per stress period",
+                         "Containers created and removed", "Stress period")
+    plotted += plot_bars(metrics.rejuvenation(folder), folder, "Rejuvenation", "Seconds / items removed",
+                         "Application")
 
     plotted += plot_fragmentation(folder, merge_equals=True, adjust_x_limits=False, process_per_plot=21,
                                   top_n_processes=10, name_filter=FRAGMENTATION_NAME_FILTER,

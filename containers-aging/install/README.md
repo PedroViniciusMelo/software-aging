@@ -78,5 +78,4 @@ outra distro) só vale se o binário resultante for comprovadamente o mesmo nos 
 
 Os scripts de `plot/` identificam o cenário pelo nome da pasta, no formato
 `<sistema><versão>_<runtime>_<versão>`, por exemplo `debian12_docker_27.2.0` ou
-`fedora45_podman_5.1.2`. Nomes antigos (`docker_novo`, `docker_velho`) não são mais reconhecidos
-(aparecem como `unknown`): renomeie as pastas de resultados antigas para o formato com versão.
+`fedora45_podman_5.1.2`.
