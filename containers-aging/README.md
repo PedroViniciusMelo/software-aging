@@ -295,7 +295,7 @@ taxas.
 | `errors.csv` | falhas ao subir, matar ou remover containers |
 | `runs.csv` | início de cada fase (`sleep`, `stress`, `rejuvenation`), usado para marcar as fases nos gráficos |
 | `rejuvenation.csv` | cada aplicação do rejuvenescimento (método, duração e o que foi removido) |
-| `monitoring_cost.csv`, `collector.csv` | custo do monitoramento: CPU acumulada de cada parte e do processo coletor (RSS, VSZ, threads) |
+| `monitoring_cost.csv`, `collector.csv` | custo do monitoramento: CPU acumulada de cada parte e do processo coletor (RSS, VSZ, swap, threads) |
 | `energy_rapl.csv`, `cpu_temp.csv`, `energy_smart_plug.csv` | energia, quando habilitada |
 | `collector.log`, `config.yaml` | log do coletor e cópia do config usado |
 | `environment.txt`, `build-manifest.txt` | sistema, kernel, `CLK_TCK`, disco, processos e versões exatas do que foi compilado |
@@ -327,7 +327,8 @@ env/bin/python plot/theilsen.py results/                     # Theil-Sen e índi
   | Process - \<nome> | `processes.csv` (soma das instâncias de cada processo) |
   | Container Metrics - \<container> | `lifecycle.csv` (segundos por etapa) |
   | Fragmentation | `fragmentation_*.csv` (top processos) |
-  | Monitoring cost - \<parte>, Collector | `monitoring_cost.csv`, `collector.csv` (CPU de cada parte e do coletor, memória do coletor) |
+  | **Monitoring overhead** | resumo do custo do monitoramento numa figura, como a Figura 16 e a Tabela VI do artigo: CPU só das partes de monitoramento (total e por parte), %mem, RSS e swap do coletor, e uma tabela com média ± desvio e Mann-Kendall (também em `monitoring_overhead.csv`) |
+  | Monitoring cost - \<parte>, Collector | `monitoring_cost.csv`, `collector.csv` (detalhe de cada parte e do processo coletor) |
   | Kernel events, Container errors | `kernel.csv`, `errors.csv` (eventos acumulados até cada amostra) |
   | Stressload - containers per stress period | `qtd_containers.csv` (barras por período de stress) |
   | Rejuvenation | `rejuvenation.csv` (duração e o que foi removido em cada aplicação) |

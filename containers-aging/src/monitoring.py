@@ -35,7 +35,7 @@ LIFECYCLE_STEPS = ["load_image", "start", "stop", "remove_container", "remove_im
 LIFECYCLE_HEADER = "container;" + ";".join(f"{step}_ns" for step in LIFECYCLE_STEPS) + ";date_time"
 
 COST_HEADER = "part;role;threads;threads_cpu_s;commands;commands_cpu_s;uptime_s;date_time"
-COLLECTOR_HEADER = "self_cpu_s;commands_cpu_s;rss_kb;vsz_kb;threads;uptime_s;date_time"
+COLLECTOR_HEADER = "self_cpu_s;commands_cpu_s;rss_kb;vsz_kb;swap_kb;threads;uptime_s;date_time"
 
 # ---- leituras de /proc e /sys (valores brutos) -------------------------------------------------
 try:
@@ -462,4 +462,4 @@ class MonitoringEnvironment:
         process = activity.collector_process()
         self._write("collector.csv", COLLECTOR_HEADER, process.get("self_cpu_s"),
                     sum(row["children_cpu_s"] for row in parts.values()), process.get("VmRSS"),
-                    process.get("VmSize"), process.get("Threads"), uptime, date_time)
+                    process.get("VmSize"), process.get("VmSwap"), process.get("Threads"), uptime, date_time)

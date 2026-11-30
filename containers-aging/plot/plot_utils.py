@@ -1,4 +1,5 @@
 """Grafico generico de series temporais: um SVG por coluna, com regressao linear e Mann-Kendall."""
+import pandas as pd
 from matplotlib import pyplot as plt
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from pymannkendall import original_test
@@ -84,5 +85,87 @@ def plot_bars(df, folder, title, ylabel, xlabel) -> int:
     for container in ax.containers:
         ax.bar_label(container, fmt="%g", fontsize=14)
     ax.get_figure().savefig(folder.joinpath("plots_img", f"{title}.svg"), bbox_inches="tight", dpi=300, format="svg")
+    plt.close("all")
+    return 1
+
+
+OVERHEAD_PANELS = [  # (coluna, titulo do painel, nome na tabela, como na Tabela VI do artigo)
+    ("cpu", "Monitoring CPU (% of one core)", "CPU (%)"),
+    ("mem", "Collector memory (% of RAM)", "Memory %"),
+    ("rss", "Collector physical memory (MB)", "Memory (MB)"),
+    ("swap", "Collector swap used (MB)", "Swap (MB)"),
+]
+
+
+def plot_monitoring_overhead(df, folder, highlight=None) -> int:
+    """
+    Resumo do custo do monitoramento numa figura (como a Figura 16 e a Tabela VI do artigo): CPU total
+    e por parte, memoria do coletor e uma tabela com media, desvio e Mann-Kendall. Tambem grava a
+    tabela em <folder>/monitoring_overhead.csv.
+    """
+    if df is None or df.empty:
+        return 0
+    print("Plotting Monitoring overhead")
+    t0 = df.index[0]
+    hours = (df.index - t0).total_seconds() / 3600
+    end = hours[-1]
+    to_h = lambda moment: end if moment is None else (moment - t0).total_seconds() / 3600
+
+    def bands(ax):
+        x_limits = ax.get_xlim()
+        for start, stop, color, alpha in highlight or []:
+            ax.axvspan(to_h(start), to_h(stop), color=color, alpha=alpha)
+        ax.set_xlim(x_limits)
+
+    panels = [panel for panel in OVERHEAD_PANELS if panel[0] in df]
+    fig, axes = plt.subplots(2, 3, figsize=(30, 18))
+    axes = list(axes.flat)
+    slots = [axes[0], axes[2], axes[3], axes[4]]
+    for ax in slots[len(panels):]:  # ex.: resultados antigos sem o swap do coletor
+        ax.axis("off")
+    rows = []
+    for ax, (col, title, short) in zip(slots, panels):
+        values = df[col].fillna(0)
+        ax.plot(hours, values, "k", linewidth=3)
+        x = hours.to_numpy().reshape((-1, 1))
+        ax.plot(hours, LinearRegression().fit(x, values).predict(x), color="red", linewidth=3)
+        trend = original_test(values)
+        ax.set_title(title)
+        ax.set_xlabel("Time(h)")
+        _readable_y_axis(ax, values)
+        bands(ax)
+        ax.text(0.95, 0.05, f"trend: {trend.trend}\nz: {trend.z:.2f}", transform=ax.transAxes, fontsize=20,
+                verticalalignment="bottom", horizontalalignment="right",
+                bbox=dict(boxstyle="round", alpha=0.8, color="white"))
+        rows.append({"metric": short, "mean": values.mean(), "std": values.std(), "min": values.min(),
+                     "max": values.max(), "trend": trend.trend, "z": trend.z, "p": trend.p})
+
+    parts = [col for col in df.columns if col.startswith("cpu_")]
+    ax = axes[1]  # CPU por parte, empilhada
+    ax.stackplot(hours, *[df[col].fillna(0) for col in parts], labels=[col.removeprefix("cpu_") for col in parts])
+    ax.set_title("Monitoring CPU by part (% of one core)")
+    ax.set_xlabel("Time(h)")
+    ax.legend(fontsize=16, loc="upper right")
+    _readable_y_axis(ax, df["cpu"].fillna(0))
+    bands(ax)
+
+    table = pd.DataFrame(rows)
+    table.to_csv(folder.joinpath("monitoring_overhead.csv"), sep=";", index=False, float_format="%.4f")
+    ax = axes[5]
+    ax.axis("off")
+    cells = [[row["metric"], f"{row['mean']:.2f} ± {row['std']:.2f}", f"{row['max']:.2f}",
+              f"{row['trend']} (z={row['z']:.2f})"] for row in rows]
+    tab = ax.table(cellText=cells, colLabels=["Metric", "Mean ± Std", "Max", "Mann-Kendall"], loc="center",
+                   cellLoc="center", colWidths=[0.22, 0.26, 0.14, 0.38])
+    tab.auto_set_font_size(False)
+    tab.set_fontsize(20)
+    tab.scale(1, 4)
+    ax.set_title("Summary (as Table VI of the paper)")
+    for spine_ax in axes:
+        for spine in spine_ax.spines.values():
+            spine.set_linewidth(1.5)
+    fig.suptitle(f"Monitoring overhead - {folder.name}")
+    fig.tight_layout()
+    fig.savefig(folder.joinpath("plots_img", "Monitoring overhead.svg"), bbox_inches="tight", dpi=300, format="svg")
     plt.close("all")
     return 1

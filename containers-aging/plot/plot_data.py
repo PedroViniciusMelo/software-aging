@@ -13,14 +13,15 @@ import metrics
 from fragmentation import plot_fragmentation
 from jmeter import plot_jmeter
 from phases import highlight_intervals
-from plot_utils import plot, plot_bars
+from plot_utils import plot, plot_bars, plot_monitoring_overhead
 
 DEFAULT_LOGS_DIR = "./logs/"
 
 COST_YLABEL = {"cpu": "CPU usage (percentage of one core)", "threads_cpu": "Threads CPU (percentage of one core)",
                "commands_cpu": "Commands CPU (percentage of one core)", "commands": "Runtime/system commands finished per interval"}
 COLLECTOR_YLABEL = {**COST_YLABEL, "self_cpu": "Collector CPU (percentage of one core)",
-                    "rss": "Physical memory usage(MB)", "vsz": "Virtual memory usage (MB)", "threads": "Threads"}
+                    "rss": "Physical memory usage(MB)", "vsz": "Virtual memory usage (MB)", "threads": "Threads",
+                    "swap": "Swap used(MB)"}
 
 # (titulo, funcao de metrics.py, rotulo do eixo y, destaca as fases do runs.csv)
 PLOTS = [
@@ -70,6 +71,7 @@ def plot_scenario(folder: Path) -> None:
         plotted += plot(df, folder, f"Process - {name}", PROCESS_YLABEL)
     for name, df in metrics.lifecycle(folder).items():
         plotted += plot(df, folder, f"Container Metrics - {name.capitalize()}", "Time taken (seconds)")
+    plotted += plot_monitoring_overhead(metrics.monitoring_overhead(folder), folder, phases)
     for part, df in metrics.monitoring_cost(folder).items():
         plotted += plot(df, folder, f"Monitoring cost - {part}", COST_YLABEL, phases)
     plotted += plot_bars(metrics.containers_per_stress(folder), folder, "Stressload - containers per stress period",

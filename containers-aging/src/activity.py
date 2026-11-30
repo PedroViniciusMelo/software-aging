@@ -161,7 +161,7 @@ def children_cpu() -> dict:
 
 
 def collector_process() -> dict:
-    """Processo do coletor inteiro: CPU propria, CPU dos filhos coletados, RSS, VSZ e threads."""
+    """Processo do coletor inteiro: CPU propria, CPU dos filhos coletados, RSS, VSZ, swap e threads."""
     info = {}
     fields = _stat_fields("/proc/self/stat")
     if fields is not None:
@@ -171,7 +171,7 @@ def collector_process() -> dict:
         with open("/proc/self/status") as file:
             for line in file:
                 key, _, value = line.partition(":")
-                if key in ("VmRSS", "VmSize", "Threads"):
+                if key in ("VmRSS", "VmSize", "VmSwap", "Threads"):
                     info[key] = int(value.split()[0])
     except OSError:
         pass

@@ -231,7 +231,35 @@ def collector(folder) -> Optional[pd.DataFrame]:
         "commands_cpu": d["commands_cpu_s"].clip(lower=0) / seconds * 100,
         "rss": df["rss_kb"].iloc[1:] / MB, "vsz": df["vsz_kb"].iloc[1:] / MB, "threads": df["threads"].iloc[1:],
     })
+    if "swap_kb" in df:  # arquivos antigos nao tem o swap do coletor
+        out["swap"] = df["swap_kb"].iloc[1:] / MB
     return _by_time(out, df["date_time"].iloc[1:])
+
+
+def monitoring_overhead(folder) -> Optional[pd.DataFrame]:
+    """
+    Custo do monitoramento em cada intervalo (Figura 16 / Tabela VI do artigo): CPU (% de um nucleo)
+    so' das partes de monitoramento (systemtap, ciclo de vida, maquina, custo, energia), uma coluna
+    por parte e o total "cpu"; e a memoria do processo coletor: mem (% da RAM), rss e swap (MB).
+    O stressload (carga) e a thread principal (controle) ficam de fora da CPU.
+    """
+    cost = read(folder, "monitoring_cost.csv")
+    process = collector(folder)
+    if cost is None or process is None:
+        return None
+    parts = {part: df["cpu"] for part, df in monitoring_cost(folder).items()
+             if (cost.loc[cost["part"] == part, "role"] == "monitoring").any()}
+    if not parts:
+        return None
+    out = pd.DataFrame(parts).fillna(0)
+    out.columns = [f"cpu_{part}" for part in out.columns]
+    out["cpu"] = out.sum(axis=1)
+    mem = read(folder, "memory.csv")
+    mem_total_mb = mem["MemTotal"].iloc[0] / MB if mem is not None else float("nan")
+    memory = pd.DataFrame({"mem": process["rss"] / mem_total_mb * 100, "rss": process["rss"]})
+    if "swap" in process:
+        memory["swap"] = process["swap"]
+    return out.join(memory, how="inner")
 
 
 def _sample_clock(folder) -> Optional[pd.Series]:
