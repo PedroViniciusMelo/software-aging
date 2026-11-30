@@ -3,12 +3,7 @@ Threads de coleta: maquina e processos, ciclo de vida dos containers, fragmentac
 energia e o custo do proprio coletor.
 
 Todos os CSVs guardam valores BRUTOS (contadores acumulados do kernel, kB, ns, uma linha por
-instancia de processo), lidos direto de /proc e /sys, com o mesmo date_time por amostra. As contas
-(%, taxas, somas, unidades) ficam em plot/metrics.py. Contadores acumulados vem com uptime_s, o
-relogio para as taxas.
-
-Nova metrica da maquina: um leitor (secao "leituras"), um metodo e uma entrada em
-MachineMetrics.METRICS, e a conta correspondente em plot/metrics.py.
+instancia de processo), lidos direto de /proc e /sys, com o mesmo date_time por amostra.
 """
 import asyncio
 import glob
@@ -19,7 +14,7 @@ import time
 from typing import Optional
 
 from src import activity
-from src.config import Config
+from src.config import PROJECT_ROOT, Config
 from src.runtime import ContainerLifecycle, ContainerRuntime, read_os_release
 from src.utils import (
     CommandError,
@@ -35,12 +30,10 @@ from src.utils import (
 # Gerado por install/install.sh: versoes/commits exatos do runtime e do systemtap compilados.
 BUILD_MANIFEST = "/etc/containers-aging/build-manifest.txt"
 ENVIRONMENT_FILE = "environment.txt"
-DEFAULT_DISK_DEVICE = "vda"
 
 LIFECYCLE_STEPS = ["load_image", "start", "stop", "remove_container", "remove_image"]
 LIFECYCLE_HEADER = "container;" + ";".join(f"{step}_ns" for step in LIFECYCLE_STEPS) + ";date_time"
-# Custo do monitoramento: CPU acumulada de cada parte (threads + comandos que elas executaram),
-# separada pelo prefixo do nome da thread (src/activity.py). Por isso os nomes das threads importam.
+
 COST_HEADER = "part;role;threads;threads_cpu_s;commands;commands_cpu_s;uptime_s;date_time"
 COLLECTOR_HEADER = "self_cpu_s;commands_cpu_s;rss_kb;vsz_kb;threads;uptime_s;date_time"
 
@@ -50,11 +43,11 @@ try:
     PAGE_KB = os.sysconf("SC_PAGE_SIZE") // 1024
 except (AttributeError, ValueError, OSError):  # fora do Linux
     CLK_TCK, PAGE_KB = 100, 4
-COMM_LENGTH = 15  # o kernel guarda so' os 15 primeiros caracteres do nome do processo (comm)
+COMM_LENGTH = 15
 
-# linha "cpu" do /proc/stat, em ticks acumulados desde o boot
+
 CPU_COLUMNS = ["user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal", "guest", "guest_nice"]
-# campos do /proc/diskstats (Documentation/admin-guide/iostats.rst); setores de 512 bytes, tempos em ms
+
 DISK_COLUMNS = ["rd_ios", "rd_merges", "rd_sectors", "rd_ms", "wr_ios", "wr_merges", "wr_sectors", "wr_ms",
                 "in_flight", "io_ms", "queue_ms", "dc_ios", "dc_merges", "dc_sectors", "dc_ms", "fl_ios", "fl_ms"]
 MEMINFO_COLUMNS = ["MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached", "SReclaimable", "Shmem",
@@ -134,21 +127,18 @@ def read_process_row(pid: int, fields: list) -> list:
             int(fields[21]) * PAGE_KB, swap_kb]
 
 
-def detect_root_disk() -> str:
-    """Disco fisico (ex.: vda, sda, nvme0n1) que contem "/", atravessando LVM/particoes."""
-    disk = execute_command('lsblk -nrso NAME,TYPE "$(findmnt -nvo SOURCE /)" | awk \'$2 == "disk" {print $1; exit}\'',
-                           continue_if_error=True, warn_on_error=False)
-    if not disk:
-        log.warning("Could not detect the root disk, using %s", DEFAULT_DISK_DEVICE)
-    return disk or DEFAULT_DISK_DEVICE
+def detect_root_disk() -> Optional[str]:
+    return execute_command('lsblk -nrso NAME,TYPE "$(findmnt -nvo SOURCE /)" | awk \'$2 == "disk" {print $1; exit}\'',
+                           continue_if_error=True, warn_on_error=False) or None
 
-
+# TODO
 def _zone_matches(zone: str, keyword: str) -> bool:
-    """Nome exato ou "keyword-N" ("package-0", "package-1"). Substring nao serve: "core" esta' em "uncore"."""
+    """Nome exato ou "keyword-N" ("package-0", "package-1"). Substring nao serve: "core" esta em "uncore"."""
     zone, keyword = zone.lower(), keyword.lower()
     return zone == keyword or zone.startswith(f"{keyword}-")
 
 
+# TODO
 def find_rapl_zones(keywords=None) -> dict:
     """{nome da zona: pasta sysfs} das zonas (e subzonas) RAPL que casam com `keywords`."""
     keywords = keywords or DEFAULT_RAPL_ZONES
@@ -160,7 +150,7 @@ def find_rapl_zones(keywords=None) -> dict:
                 zones[name] = path
     return zones
 
-
+# TODO
 def find_pkg_temp_path() -> Optional[str]:
     """Zona termica do pacote da CPU (tipo "x86_pkg_temp"); o indice thermal_zoneN muda entre maquinas."""
     for type_path in sorted(glob.glob(f"{THERMAL_BASE_PATH}/thermal_zone*/type")):
@@ -169,6 +159,7 @@ def find_pkg_temp_path() -> Optional[str]:
     return None
 
 
+# TODO
 async def _smart_plug_monitor(ip, username, password, interval, on_sample, on_error, should_stop):
     """
     Le' a potencia instantanea da tomada TP-Link Kasa/Tapo a cada `interval` s e chama
@@ -209,13 +200,15 @@ class MachineMetrics:
         ("kernel.csv", ["kind", "log"], "kernel"),
     ]
 
-    def __init__(self, disk_device: str, process_names: list):
+    def __init__(self, disk_device: Optional[str], process_names: list):
         self.disk_device = disk_device
         self.process_names = {name[:COMM_LENGTH]: name for name in process_names}
         self.metrics = list(self.METRICS)
         self._processes = []  # varredura do /proc da amostra atual (processes e zombies)
         self._kernel_seen = set()
         try:
+            if not disk_device:
+                raise RuntimeError("no disk to monitor")
             read_diskstats(disk_device)
         except RuntimeError as error:
             log.warning("Disk I/O will not be collected: %s", error)
@@ -265,7 +258,7 @@ class MachineMetrics:
 # ---- threads de coleta ---------------------------------------------------------------------------
 class MonitoringEnvironment:
     def __init__(self, config: Config, runtime: ContainerRuntime):
-        self.path = config.general.scripts_folder
+        self.path = PROJECT_ROOT
         self.logs_path = config.logs_path
         self.containers = config.containers
         self.monitoring = config.monitoring
@@ -274,7 +267,6 @@ class MonitoringEnvironment:
         self.lifecycle = ContainerLifecycle(runtime, config.lifecycle)
         self.machine = None
         self._stop = threading.Event()
-        # o rejuvenescimento segura este lock: nao pega um container do monitor pela metade
         self.lifecycle_lock = threading.Lock()
         self.cost_tracker = activity.CostTracker()
 
@@ -291,7 +283,7 @@ class MonitoringEnvironment:
         return self._stop.wait(max(seconds, 0))
 
     def _every(self, seconds: float, collect) -> None:
-        """Chama collect() a cada `seconds` (descontado o tempo da coleta) ate' o stop."""
+        """Chama collect() a cada `seconds` (descontado o tempo da coleta) ate o stop."""
         while self.running:
             started = time.monotonic()
             try:
@@ -302,11 +294,16 @@ class MonitoringEnvironment:
 
     def start(self):
         disk_device = self.monitoring.disk_device or detect_root_disk()
+        if disk_device:
+            log.info("Monitoring disk I/O of %s (%s)", disk_device, "monitoring.disk_device" if self.monitoring.disk_device
+                     else "detected automatically: the disk that holds /")
+        else:
+            log.warning("Could not detect the disk that holds /; set monitoring.disk_device in config.yaml")
         processes = self.monitoring.processes.for_runtime(self.runtime.name)
         self._write_environment(disk_device, processes)
         self.machine = MachineMetrics(disk_device, processes)
 
-        threads = {  # nome da thread (define a parte no custo, ver src/activity.py) -> (alvo, argumentos...)
+        threads = {  # nome da thread (define a parte no custo, ver src/activity.py)
             "systemtap": (self.systemtap_loop,),
             "container_lifecycle": (self._every, self.monitoring.sleep_time_container_metrics, self.container_lifecycle),
             "machine": (self._every, self.monitoring.sleep_time, self.write_machine),
@@ -341,7 +338,7 @@ class MonitoringEnvironment:
             shutil.copy(BUILD_MANIFEST, f"{self.logs_path}/build-manifest.txt")
 
     def stop(self):
-        """Encerra a coleta: as threads saem na proxima espera e o systemtap e' interrompido."""
+        """Encerra a coleta: as threads saem na proxima espera e o systemtap e interrompido."""
         log.info("Stopping monitoring")
         self._stop.set()
         # SIGINT deixa o stap descarregar o modulo do kernel e fechar o CSV corretamente.
@@ -390,7 +387,6 @@ class MonitoringEnvironment:
                     if not self._container_lifecycle(container):
                         return
         except CommandError as error:
-            # ex.: falha ao carregar ou remover a imagem; registra e tenta no proximo ciclo
             log.warning("Container lifecycle failed: %s", error.command)
             log_error(self.logs_path, "lifecycle", error.command, current_time())
 
@@ -416,7 +412,7 @@ class MonitoringEnvironment:
                     date_time)
         return True
 
-    # ---- energia -----------------------------------------------------------------------------
+    # TODO ---- energia -----------------------------------------------------------------------------
     def rapl_loop(self):
         """Contadores RAPL acumulados (energy_uj, voltam a 0 no maximo) e a temperatura do pacote."""
         zones = find_rapl_zones(self.energy.rapl_zones)
@@ -435,6 +431,7 @@ class MonitoringEnvironment:
 
         self._every(self.energy.sleep_time_rapl, read_rapl)
 
+    # TODO
     def smart_plug_loop(self):
         def on_sample(power_mw, state):
             self._write("energy_smart_plug.csv", "power_mw;state;uptime_s;date_time", power_mw, state,
@@ -455,7 +452,7 @@ class MonitoringEnvironment:
     def write_cost(self):
         """
         CPU acumulada de cada parte do sistema (monitoring_cost.csv) e do processo coletor inteiro
-        (collector.csv). So' le' /proc, sem executar comandos.
+        (collector.csv). So le /proc, sem executar comandos.
         """
         date_time, uptime = current_time(), read_uptime()
         parts = self.cost_tracker.sample()

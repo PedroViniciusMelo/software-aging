@@ -1,24 +1,6 @@
 """
-Quem esta' fazendo o que: a qual parte do sistema cada thread pertence, os comandos externos em
-andamento, o que cada thread esta' esperando e quanto de CPU cada parte gastou.
-
-Manter isso e' barato: algumas operacoes de dicionario por comando executado (que ja' custa um
-fork/exec) e por espera. As leituras de /proc so' acontecem quando alguem pede: o console
-interativo, sob demanda, ou o monitor de custo, uma vez por intervalo.
-
-Custo de CPU de uma parte = CPU das suas threads Python (/proc/self/task/<tid>/stat)
-                          + CPU dos comandos que elas executaram (rusage do wait4, que inclui
-                            os netos: pipelines do sh, staprun/stapio do stap...)
-                          + CPU, ate' agora, dos comandos ainda em execucao (ex.: o stap).
-
-Parada graciosa: o primeiro Ctrl+C (ou SIGTERM) pede para o experimento parar; o segundo forca.
-Na parada graciosa, as threads de stress terminam o container atual (param e removem o que
-subiram) e nao comecam outro, o monitor de ciclo de vida termina o container atual, a coleta
-para e os resultados parciais sao salvos em results/<cenario>_<data>_interrupted. Antes de o
-monitoramento comecar nao ha' nada para salvar: o primeiro Ctrl+C ja' encerra na hora.
-Os comandos externos rodam numa sessao propria (src/utils.py): o Ctrl+C do terminal chega so'
-ao coletor, que nao interrompe um "docker rm" ou o stap no meio; na parada forcada, ele mesmo
-encerra esses comandos.
+Quem esta fazendo o que: a qual parte do sistema cada thread pertence, os comandos externos em
+andamento, o que cada thread esta esperando e quanto de CPU cada parte gastou.
 """
 import logging
 import os
@@ -28,12 +10,10 @@ import time
 from collections import defaultdict
 from typing import Optional
 
-# (prefixo do nome da thread, parte, papel). O papel separa o custo do monitoramento
-# ("monitoring") da carga do experimento ("workload") e do controle ("control").
 PARTS = [
     ("systemtap", "systemtap", "monitoring"),
     ("container_lifecycle", "container_lifecycle", "monitoring"),
-    ("machine", "machine", "monitoring"),  # recursos da maquina e processos
+    ("machine", "machine", "monitoring"),
     ("energy_rapl", "energy_rapl", "monitoring"),
     ("energy_smart_plug", "energy_smart_plug", "monitoring"),
     ("monitoring_cost", "monitoring_cost", "monitoring"),
@@ -61,7 +41,6 @@ def role_of(part: str) -> str:
     return ROLES.get(part, "control")
 
 
-# ---- comandos externos -----------------------------------------------------------------
 class Child:
     __slots__ = ("pid", "command", "part", "thread_name", "started")
 
@@ -119,7 +98,7 @@ def waiting(seconds: float, reason: str = "waiting") -> None:
 
 
 def wait_state(ident: int) -> Optional[tuple]:
-    """(motivo, segundos restantes) se a thread esta' numa espera marcada que ainda nao acabou."""
+    """(motivo, segundos restantes) se a thread esta numa espera marcada que ainda nao acabou."""
     state = _waiting.get(ident)
     if state is None:
         return None
@@ -131,7 +110,7 @@ def forget_thread(ident: int) -> None:
     _waiting.pop(ident, None)
 
 
-# ---- leituras de /proc (so' sob demanda) ---------------------------------------------------
+# ---- leituras de /proc (sob demanda) ---------------------------------------------------
 def _stat_fields(path: str) -> Optional[list]:
     """Campos do /proc/.../stat a partir do estado (campo 3), pulando o nome entre parenteses."""
     try:
@@ -256,10 +235,6 @@ class CostTracker:
 
 
 # ---- parada (Ctrl+C / SIGTERM) -------------------------------------------------------------------
-_stop_requested = threading.Event()
-_graceful = False
-
-
 def install_signal_handlers() -> None:
     """Instala o tratamento de SIGINT/SIGTERM (precisa ser chamado na thread principal)."""
     signal.signal(signal.SIGINT, _signal_handler)
@@ -267,37 +242,16 @@ def install_signal_handlers() -> None:
         signal.signal(signal.SIGTERM, _signal_handler)
 
 
-def enable_graceful_stop() -> None:
-    """A partir daqui ha' dados coletados: o primeiro Ctrl+C para graciosamente."""
-    global _graceful
-    _graceful = True
-
-
 def _signal_handler(signum, _frame):
     log = logging.getLogger("aging")  # nao importa src.utils (que importa este modulo)
-    name = signal.Signals(signum).name
-    if _graceful and not _stop_requested.is_set():
-        _stop_requested.set()
-        log.warning("%s received: stopping gracefully. Each thread finishes its current container (a 'docker stop' "
-                    "can take ~10 s) and the results are saved; %d commands running now. "
-                    "Press Ctrl+C again to force.", name, len(running_children()))
-        return
-    log.error("%s received %s: forced stop", name,
-              "again" if _stop_requested.is_set() else "before the monitoring started (nothing to save yet)")
+    log.error("%s received: killing %d running commands and exiting; results were not saved",
+              signal.Signals(signum).name, len(running_children()))
+    kill_children()
     raise KeyboardInterrupt
 
 
-def stopping() -> bool:
-    return _stop_requested.is_set()
-
-
-def wait(seconds: float) -> bool:
-    """Espera `seconds` ou ate' a parada ser pedida. Devolve True se foi pedida."""
-    return _stop_requested.wait(max(seconds, 0))
-
-
 def kill_children() -> None:
-    """Parada forcada: encerra os comandos em execucao (cada um lider do proprio grupo)."""
+    """Encerra os comandos em execucao (cada um lider do proprio grupo)."""
     for child in running_children():
         try:
             os.killpg(child.pid, signal.SIGTERM)

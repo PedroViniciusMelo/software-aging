@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Callable
 
 from src import activity
-from src.config import DEFAULT_CONFIG_PATH, Config, RejuvenationConfig, load_config
+from src.config import DEFAULT_CONFIG_PATH, PROJECT_ROOT, Config, RejuvenationConfig, load_config
 from src.console import Console, ExperimentStatus
 from src.monitoring import MonitoringEnvironment
 from src.runtime import ContainerRuntime, detect_runtime, scenario_name
@@ -42,6 +42,11 @@ def _run(command: str) -> None:
     execute_command(command, continue_if_error=True, warn_on_error=False)
 
 
+def _count(command: str) -> int:
+    return len(execute_command_lines(command, continue_if_error=True) or [])
+
+
+#REJUVENATION METHOD 1
 def cleanup_keep_teastore(runtime: ContainerRuntime, config: RejuvenationConfig, start_teastore) -> dict:
     """Remove containers, imagens e volumes sem uso, preservando tudo do TeaStore."""
     def protected(text: str) -> bool:
@@ -56,22 +61,12 @@ def cleanup_keep_teastore(runtime: ContainerRuntime, config: RejuvenationConfig,
         _run(runtime.command(f"stop {ids}"))
         _run(runtime.command(f"rm -v -f {ids}"))
 
-    # imagens: so' as que nao sao do TeaStore. Sem -f: o runtime recusa remover uma imagem que algum
-    # container ainda usa, entao as do TeaStore ficam mesmo se o nome nao casar.
-    rows = execute_command_lines(runtime.command("image ls --format '{{.ID}} {{.Repository}}:{{.Tag}}'"),
-                                 continue_if_error=True) or []
-    images = []
-    for row in rows:
-        image_id, _, reference = row.partition(" ")
-        if not protected(reference):
-            images.append(image_id if "<none>" in reference else reference)
-    for image in images:
-        _run(runtime.remove_image(image))
+    images_before = _count(runtime.command("image ls -q"))
+    _run(runtime.command("image prune -a -f"))
+    _run(runtime.command("volume prune -f"))
+    return {"containers": len(containers), "images": images_before - _count(runtime.command("image ls -q"))}
 
-    _run(runtime.command("volume prune -f"))  # os do TeaStore estao em uso pelos containers preservados
-    return {"containers": len(containers), "images": len(images)}
-
-
+#REJUVENATION METHOD 2
 def full_reset(runtime: ContainerRuntime, config: RejuvenationConfig, start_teastore) -> dict:
     """Metodo antigo: apaga todos os containers, imagens e volumes (inclusive o TeaStore) e sobe o TeaStore de novo."""
     for command in runtime.cleanup_commands():
@@ -85,8 +80,6 @@ METHODS = {"cleanup_keep_teastore": cleanup_keep_teastore, "full_reset": full_re
 
 
 class Rejuvenation:
-    """O metodo configurado; criado no inicio para que um nome errado falhe antes do experimento."""
-
     def __init__(self, runtime: ContainerRuntime, config: RejuvenationConfig, logs_path: str,
                  start_teastore: Callable[[], None], lifecycle_lock: threading.Lock):
         if config.method not in METHODS:
@@ -117,7 +110,7 @@ class Environment:
         self.config_path = config_path
         self.stress = config.stressload
         self.runs = config.general.runs
-        self.path = config.general.scripts_folder
+        self.path = PROJECT_ROOT
         self.logs_path = config.logs_path
         self.runtime = runtime
         self.monitoring = MonitoringEnvironment(config, runtime)
@@ -131,11 +124,6 @@ class Environment:
 
     # ---- preparacao ----------------------------------------------------------------------------
     def build_images(self) -> None:
-        """
-        Baixa cada imagem e salva duas copias na pasta do projeto:
-          <name>.tar       -> monitor de ciclo de vida (imagem <name>:latest)
-          temp_<name>.tar  -> carga de estresse (imagem temp_<name>:latest)
-        """
         if not self.config.setup.rebuild_images:
             log.info("Rebuilding images is disabled. Skipping...")
             return
@@ -164,69 +152,61 @@ class Environment:
 
     def start_teastore(self):
         interval = self.config.setup.teastore_start_interval
-        log.info("Starting TeaStore (takes ~%d minutes)", round(6 * interval / 60))
+        log.info("Starting TeaStore")
         execute_command(f"{self.path}/start_teastore.sh {self.runtime} {interval}", informative=True)
+        log.info("TeaStore Started")
+
 
     # ---- experimento -----------------------------------------------------------------------------
     def run(self):
         self.clear()
         if self.config.logging.to_file:
             attach_log_file(self.logs_path)
-        if self.config_path:  # o config usado vai junto com os resultados (results/<cenario>/config.yaml)
+        if self.config.logging.console:
+            Console(self.status, self.monitoring).start()
+        if self.config_path:
             shutil.copy(self.config_path, f"{self.logs_path}/config.yaml")
         log.info("Rejuvenation: %s", self.status.rejuvenation)
         self.status.set_phase("starting TeaStore")
         self.start_teastore()
         self.monitoring.start()
-        activity.enable_graceful_stop()
-        if self.config.logging.console:
-            Console(self.status, self.monitoring).start()
 
+        final_rest = not self.stress.stressload_first
         cycle = self.stress.max_stress_time + self.stress.wait_after_stress
-        self.status.expected_end = datetime.now() + timedelta(seconds=cycle * self.runs)
-        log.info("Experiment: %d runs of %ds stress + %ds rest; should end at around %s", self.runs,
-                 self.stress.max_stress_time, self.stress.wait_after_stress, f"{self.status.expected_end:%Y-%m-%d %H:%M:%S}")
+        total = cycle * self.runs + (self.stress.wait_after_stress if final_rest else 0)
+        self.status.expected_end = datetime.now() + timedelta(seconds=total)
+        log.info("Experiment: %d runs of %ds stress + %ds rest%s; should end at around %s", self.runs,
+                 self.stress.max_stress_time, self.stress.wait_after_stress, " + final rest" if final_rest else "",
+                 f"{self.status.expected_end:%Y-%m-%d %H:%M:%S}")
 
         for current_run in range(1, self.runs + 1):
             log.info("Run %d/%d (%d%% done)", current_run, self.runs, 100 * (current_run - 1) // self.runs)
             if not self.stress.stressload_first:
                 self._rest(current_run)
-            if activity.stopping():
-                break
 
-            self._log_event("stress")
-            self.status.set_phase("stress", current_run, self._until(self.stress.max_stress_time))
-            log.info("Stress phase until %s", f"{self.status.phase_until:%Y-%m-%d %H:%M:%S}")
+            self._enter_phase("stress", current_run, self.stress.max_stress_time)
             self.stressload.run(self.config.containers, self.stress.max_stress_time)
 
-            if self.rejuvenation and not activity.stopping():
-                self._log_event("rejuvenation")
-                self.status.set_phase("rejuvenation", current_run)
+            if self.rejuvenation:
+                self._enter_phase("rejuvenation", current_run)
                 self.rejuvenation()
-            if self.stress.stressload_first and not activity.stopping():
+            if self.stress.stressload_first:
                 self._rest(current_run)
-            if activity.stopping():
-                break
 
-        interrupted = activity.stopping()
-        if interrupted:
-            self._log_event("interrupted")
-            log.warning("Experiment stopped by the user during run %d/%d", self.status.run, self.runs)
-        else:
-            log.info("Experiment ended")
-        self.status.set_phase("interrupted" if interrupted else "finished")
+        if final_rest:
+            log.info("Final rest")
+            self._rest(self.runs)
+
+        log.info("Experiment ended")
+        self.status.set_phase("finished")
         self.monitoring.stop()
 
-        if self.config.general.plot_results or interrupted:
-            folder = self.save_results(interrupted)
-            if self.config.general.plot_results:
-                self.plot(folder)
+        if self.config.general.plot_results:
+            self.plot(self.save_results())
 
-    def save_results(self, interrupted: bool) -> str:
-        """Copia logs/ para results/<cenario>_<data>[_interrupted], no formato de nome lido por plot/."""
+    def save_results(self) -> str:
+        """Copia logs/ para results/<cenario>_<data>, no formato de nome lido por plot/."""
         folder = f"{self.path}/results/{scenario_name(self.runtime)}_{datetime.now():%Y%m%d-%H%M}"
-        if interrupted:
-            folder += "_interrupted"
         shutil.copytree(self.logs_path, folder)
         log.info("Results saved to %s", folder)
         return folder
@@ -243,12 +223,17 @@ class Environment:
     def _until(seconds: int) -> datetime:
         return datetime.now() + timedelta(seconds=seconds)
 
+    def _enter_phase(self, phase: str, run: int, seconds: int = None, event: str = None):
+        """Registra o inicio da fase em runs.csv (evento lido por plot/phases.py), no status do console e no log."""
+        self._log_event(event or phase)
+        self.status.set_phase(phase, run, self._until(seconds) if seconds else None)
+        if seconds:
+            log.info("%s phase until %s", phase.capitalize(), f"{self.status.phase_until:%Y-%m-%d %H:%M:%S}")
+
     def _rest(self, current_run: int):
-        self._log_event("sleep")
-        self.status.set_phase("rest", current_run, self._until(self.stress.wait_after_stress))
-        log.info("Rest phase until %s", f"{self.status.phase_until:%Y-%m-%d %H:%M:%S}")
+        self._enter_phase("rest", current_run, self.stress.wait_after_stress, event="sleep")
         activity.waiting(self.stress.wait_after_stress, "rest phase")
-        activity.wait(self.stress.wait_after_stress)
+        time.sleep(self.stress.wait_after_stress)
 
     def _log_event(self, event: str):
         write_csv_row(f"{self.logs_path}/runs.csv", "event;date_time", event, current_time())
@@ -264,8 +249,5 @@ def run_experiment(config_path: str = DEFAULT_CONFIG_PATH) -> None:
         environment.build_images()
         environment.run()
     except KeyboardInterrupt:
-        # parada forcada (2o Ctrl+C, ou o 1o antes de o monitoramento comecar)
-        log.error("Forced stop: terminating running commands; results were not saved")
-        activity.kill_children()
         execute_command("pkill -INT -x stap", continue_if_error=True, warn_on_error=False)
         raise SystemExit(130)

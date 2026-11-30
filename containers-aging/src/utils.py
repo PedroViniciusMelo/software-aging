@@ -104,8 +104,8 @@ _POPEN = _AccountedPopen if hasattr(os, "wait4") and hasattr(subprocess.Popen, "
 
 def _run(command: str, continue_if_error: bool, warn_on_error: bool) -> Optional[str]:
     # stdin=DEVNULL: o terminal fica livre para o console interativo.
-    # start_new_session: o Ctrl+C do terminal chega so' ao coletor (src/activity.py), que para
-    # graciosamente sem interromper um "docker rm" ou o stap no meio.
+    # start_new_session: cada comando lidera o proprio grupo, que o coletor encerra no Ctrl+C/SIGTERM
+    # (src/activity.py); assim o SIGTERM de um systemd/kill tambem chega a eles.
     process = _POPEN(command, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                      start_new_session=True)
     activity.child_started(process.pid, command)

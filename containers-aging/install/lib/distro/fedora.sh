@@ -22,8 +22,9 @@ PKGS_NFTABLES=(nftables)
 # ---- pacotes so de compilacao (removidos no final) ---------------------------------------
 BUILD_COMMON=(git-core curl xz make gcc gcc-c++ glibc-static pkgconf-pkg-config autoconf automake libtool)
 BUILD_DOCKER=(libseccomp-devel cmake)
+# JSON do crun: yajl no crun 1.15 (podman 5), json-c no crun 1.31 (podman 6); cada um so usa o seu.
 BUILD_PODMAN=(libseccomp-devel systemd-devel gpgme-devel libassuan-devel libgpg-error-devel glib2-devel
-  libcap-devel yajl-devel protobuf-compiler python3)
+  libcap-devel yajl-devel json-c-devel protobuf-compiler python3)
 BUILD_SYSTEMTAP=(elfutils-devel boost-devel gettext)
 
 install_kernel_debug_symbols() {

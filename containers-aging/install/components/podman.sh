@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Podman compilado do fonte com crun, conmon, netavark, aardvark-dns e catatonit (--init),
-# todos em versoes fixas e em /usr/local (helpers em /usr/local/libexec/podman).
+# todos em versoes fixas e em /usr/local (conmon em /usr/local/bin, demais helpers em
+# /usr/local/libexec/podman).
 
 PODMAN_LIBEXEC=/usr/local/libexec/podman
 
@@ -28,7 +29,11 @@ install_podman() {
   log "conmon $CONMON_REF"
   fetch_git "$CONMON_REPO" "$CONMON_REF" "$CONMON_COMMIT" "$src/conmon"
   make -C "$src/conmon" PREFIX=/usr/local GIT_COMMIT="$CONMON_COMMIT"
-  install -m 755 "$src/conmon/bin/conmon" "$PODMAN_LIBEXEC/conmon"
+  # Em /usr/local/bin, e nao em libexec: a politica SELinux (Fedora) so' da' o rotulo conmon_exec_t
+  # nesse caminho. Com usr_t o conmon nao muda para container_runtime_t e o container nao consegue
+  # reabrir o proprio stdio (/dev/stderr: Permission denied) quando roda sem -t.
+  install -m 755 "$src/conmon/bin/conmon" /usr/local/bin/conmon
+  rm -f "$PODMAN_LIBEXEC/conmon"  # de uma instalacao anterior
 
   log "catatonit $CATATONIT_REF"
   fetch_git "$CATATONIT_REPO" "$CATATONIT_REF" "$CATATONIT_COMMIT" "$src/catatonit"
@@ -50,7 +55,9 @@ install_podman() {
   make -C "$src/podman" BUILDTAGS="$PODMAN_BUILDTAGS" PREFIX=/usr/local install.bin install.systemd
 
   install_podman_config
-  keep_runtime_libs_of /usr/local/bin/{podman,crun} "$PODMAN_LIBEXEC"/{conmon,netavark,aardvark-dns}
+  keep_runtime_libs_of /usr/local/bin/{podman,crun,conmon} "$PODMAN_LIBEXEC"/{netavark,aardvark-dns}
+  # rotulos SELinux padrao da politica (conmon_exec_t, container_runtime_exec_t...)
+  command -v restorecon > /dev/null && restorecon -R /usr/local/bin "$PODMAN_LIBEXEC"
 
   manifest_add "podman=$PODMAN_REF@$PODMAN_COMMIT buildtags=\"$PODMAN_BUILDTAGS\""
   manifest_add "crun=$CRUN_VERSION conmon=$CONMON_REF@$CONMON_COMMIT catatonit=$CATATONIT_REF@$CATATONIT_COMMIT"
@@ -79,8 +86,12 @@ init_path = "$PODMAN_LIBEXEC/catatonit"
 
 [engine]
 runtime = "crun"
+conmon_path = ["/usr/local/bin/conmon"]
 helper_binaries_dir = ["$PODMAN_LIBEXEC"]
 EOF
+  # containers.conf de uma instalacao anterior (conmon ficava em libexec)
+  grep -q '^conmon_path' /etc/containers/containers.conf ||
+    sed -i '/^\[engine\]/a conmon_path = ["/usr/local/bin/conmon"]' /etc/containers/containers.conf
   # netavark >= 2 so' tem o driver nftables; fixa-lo evita depender da deteccao automatica.
   if [ -n "${NETAVARK_FIREWALL_DRIVER:-}" ] && ! grep -q '^\[network\]' /etc/containers/containers.conf; then
     printf '\n[network]\nfirewall_driver = "%s"\n' "$NETAVARK_FIREWALL_DRIVER" >> /etc/containers/containers.conf

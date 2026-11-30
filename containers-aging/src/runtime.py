@@ -104,9 +104,9 @@ def scenario_name(runtime: ContainerRuntime) -> str:
 class ContainerLifecycle:
     """Cada metodo executa uma etapa e devolve o tempo gasto (ns), com o fallback correspondente."""
 
-    def __init__(self, runtime: ContainerRuntime, config: LifecycleConfig = None):
+    def __init__(self, runtime: ContainerRuntime, config: LifecycleConfig):
         self.runtime = runtime
-        self.config = config or LifecycleConfig()
+        self.config = config
 
     def exists(self, container: str) -> bool:
         return execute_command(self.runtime.exists(container), continue_if_error=True,

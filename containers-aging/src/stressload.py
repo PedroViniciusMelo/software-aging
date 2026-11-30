@@ -1,6 +1,7 @@
 """Carga de estresse: cria e remove containers em paralelo durante o periodo de stress."""
 import random
 import threading
+import time
 from datetime import datetime, timedelta
 
 from src import activity
@@ -34,7 +35,7 @@ def run_in_threads(jobs: list) -> list:
 
 class StressLoad:
     def __init__(self, runtime: ContainerRuntime, config: StressloadConfig, scripts_folder: str, logs_path: str,
-                 lifecycle: LifecycleConfig = None):
+                 lifecycle: LifecycleConfig):
         self.runtime = runtime
         self.config = config
         self.scripts_folder = scripts_folder
@@ -42,7 +43,7 @@ class StressLoad:
         self.lifecycle = ContainerLifecycle(runtime, lifecycle)
 
     def run(self, containers: list, max_stress_time: int) -> None:
-        """Estressa todos os containers em paralelo por max_stress_time segundos (ou ate' a parada)."""
+        """Estressa todos os containers em paralelo por max_stress_time segundos."""
         activity.waiting(max_stress_time, "waiting stressload threads")
         run_in_threads([
             (f"stressload_{container.name}", self.container_thread, (container, max_stress_time))
@@ -54,7 +55,7 @@ class StressLoad:
         execute_command(self.runtime.load_image(f"{self.scripts_folder}/temp_{container.name}.tar"))
 
         qtd_container = 0
-        while datetime.now() < max_date and not activity.stopping():
+        while datetime.now() < max_date:
             exec_runs = random.randint(self.config.min_lifecycle_runs, self.config.max_lifecycle_runs)
             results = run_in_threads([
                 (f"stressload_{container.name}_{index}", self.container_stressload,
@@ -63,8 +64,7 @@ class StressLoad:
             ])
             for result in results:
                 qtd_container += result or 0  # None: o lote terminou com erro inesperado
-        log.info("Stressload %s finished%s: %d containers created and removed", container.name,
-                 " (stop requested)" if activity.stopping() else "", qtd_container)
+        log.info("Stressload %s finished: %d containers created and removed", container.name, qtd_container)
 
         write_csv_row(f"{self.logs_path}/qtd_containers.csv", "thread;qtd_containers;date",
                       container.name, qtd_container, current_time())
@@ -76,14 +76,11 @@ class StressLoad:
 
         image_name = f"temp_{container.name}"
         activity.waiting(sleep_time, "waiting before batch")
-        if activity.wait(sleep_time):
-            return 0
+        time.sleep(sleep_time)
 
         errors = 0
         done = 0
         for i in range(qtt_containers):
-            if activity.stopping():  # termina o container atual, mas nao comeca outro
-                break
             container_name = f"{image_name}-{run}-{i}"
             done += 1
 
